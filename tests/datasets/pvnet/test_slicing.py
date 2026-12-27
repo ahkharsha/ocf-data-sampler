@@ -4,7 +4,11 @@ import xarray as xr
 
 from ocf_data_sampler.common.time_utils import date_range, minutes
 from ocf_data_sampler.config import load_yaml_configuration
-from ocf_data_sampler.datasets.pvnet.slicing import slice_sources_by_time
+from ocf_data_sampler.datasets.pvnet.slicing import (
+    crop_sources_to_locations,
+    slice_sources_by_time,
+)
+from ocf_data_sampler.datasets.pvnet.types import Coordinate, Location
 
 
 def _time_series(start: np.datetime64, end: np.datetime64, freq: np.timedelta64) -> xr.DataArray:
@@ -72,3 +76,37 @@ def test_slice_sources_by_time_minimal_dropout(config_filename, sat_end_minutes,
     # Generation data is complete, but no 0-minute delay is configured, so the smallest
     # configured delay of 30 minutes is applied
     np.testing.assert_array_equal(np.isnan(sliced["generation_input"].values), [0, 0, 1])
+
+
+def test_crop_sources_to_locations_reports_failing_location(config_filename):
+    """Spatial crop errors identify the offending source and location ID"""
+    config = load_yaml_configuration(config_filename)
+    config.nwp = None
+
+    x = np.arange(-10, 11, dtype=np.float32)
+    y = np.arange(-10, 11, dtype=np.float32)
+    sat_da = xr.DataArray(
+        np.ones((len(x), len(y)), dtype=np.float32),
+        coords={"x_geostationary": x, "y_geostationary": y},
+        dims=("x_geostationary", "y_geostationary"),
+    )
+
+    valid_loc = Location(
+        id="site_ok",
+        longitude=0.0,
+        latitude=0.0,
+        source_coordinates={
+            "satellite": Coordinate(x=0.0, y=0.0, x_dim="x_geostationary", y_dim="y_geostationary")
+        },
+    )
+    bad_loc = Location(
+        id="site_oob",
+        longitude=0.0,
+        latitude=0.0,
+        source_coordinates={
+            "satellite": Coordinate(x=50.0, y=0.0, x_dim="x_geostationary", y_dim="y_geostationary")
+        },
+    )
+
+    with pytest.raises(ValueError, match="satellite.*site_oob"):
+        crop_sources_to_locations({"satellite": sat_da}, [valid_loc, bad_loc], config)

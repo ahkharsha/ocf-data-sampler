@@ -97,6 +97,37 @@ def _unpack_spatial_coordinates(
     return [(coordinate.x, coordinate.y) for coordinate in coordinates], x_dim, y_dim
 
 
+def _find_failing_locations[TArray: DataArrayLike](
+    da: TArray,
+    locations: list[Location],
+    source_key: str,
+    nwp_name: str | None,
+    width_pixels: int,
+    height_pixels: int,
+) -> list[str]:
+    """Return IDs of locations whose individual spatial slice fails on `da`."""
+    failing_ids: list[str] = []
+    for loc in locations:
+        coord = (
+            loc.source_coordinates["nwp"][nwp_name]
+            if nwp_name is not None
+            else loc.source_coordinates[source_key]
+        )
+        try:
+            select_spatial_slice(
+                da,
+                x=coord.x,
+                y=coord.y,
+                x_dim=coord.x_dim,
+                y_dim=coord.y_dim,
+                width_pixels=width_pixels,
+                height_pixels=height_pixels,
+            )
+        except ValueError:
+            failing_ids.append(loc.id)
+    return failing_ids
+
+
 def crop_sources_to_locations[TArray: DataArrayLike](
     source_data: SourceDict[TArray],
     locations: list[Location],
@@ -112,14 +143,14 @@ def crop_sources_to_locations[TArray: DataArrayLike](
     Returns:
         Source arrays with reduced spatial extent.
     """
-    try:
-        sliced_source_data: SourceDict[TArray] = {}
+    sliced_source_data: SourceDict[TArray] = {}
 
-        if config.nwp is not None:
-            sliced_source_data["nwp"] = {}
+    if config.nwp is not None:
+        sliced_source_data["nwp"] = {}
 
-            for nwp_name, nwp_config in config.nwp.items():
-                source_coordinates = [loc.source_coordinates["nwp"][nwp_name] for loc in locations]
+        for nwp_name, nwp_config in config.nwp.items():
+            source_coordinates = [loc.source_coordinates["nwp"][nwp_name] for loc in locations]
+            try:
                 centres, x_dim, y_dim = _unpack_spatial_coordinates(source_coordinates)
                 sliced_source_data["nwp"][nwp_name] = select_envelope_of_spatial_windows(
                     source_data["nwp"][nwp_name],
@@ -129,9 +160,26 @@ def crop_sources_to_locations[TArray: DataArrayLike](
                     height_pixels=nwp_config.image_height_pixels,
                     width_pixels=nwp_config.image_width_pixels,
                 )
+            except ValueError as error:
+                failing = _find_failing_locations(
+                    source_data["nwp"][nwp_name],
+                    locations,
+                    "nwp",
+                    nwp_name,
+                    nwp_config.image_width_pixels,
+                    nwp_config.image_height_pixels,
+                )
+                if failing:
+                    raise ValueError(
+                        f"Cannot slice nwp/{nwp_name} for location(s) {failing}: {error}"
+                    ) from error
+                raise ValueError(
+                    f"Cannot slice nwp/{nwp_name} across all locations: {error}"
+                ) from error
 
-        if config.satellite is not None:
-            source_coordinates = [loc.source_coordinates["satellite"] for loc in locations]
+    if config.satellite is not None:
+        source_coordinates = [loc.source_coordinates["satellite"] for loc in locations]
+        try:
             centres, x_dim, y_dim = _unpack_spatial_coordinates(source_coordinates)
             sliced_source_data["satellite"] = select_envelope_of_spatial_windows(
                 source_data["satellite"],
@@ -141,12 +189,23 @@ def crop_sources_to_locations[TArray: DataArrayLike](
                 height_pixels=config.satellite.image_height_pixels,
                 width_pixels=config.satellite.image_width_pixels,
             )
+        except ValueError as error:
+            failing = _find_failing_locations(
+                source_data["satellite"],
+                locations,
+                "satellite",
+                None,
+                config.satellite.image_width_pixels,
+                config.satellite.image_height_pixels,
+            )
+            if failing:
+                raise ValueError(
+                    f"Cannot slice satellite for location(s) {failing}: {error}"
+                ) from error
+            raise ValueError(f"Cannot slice satellite across all locations: {error}") from error
 
-        if "generation" in source_data:
-            sliced_source_data["generation"] = source_data["generation"]
-
-    except ValueError as error:
-        raise ValueError(f"Cannot slice all locations: {error}") from error
+    if "generation" in source_data:
+        sliced_source_data["generation"] = source_data["generation"]
 
     return sliced_source_data
 
